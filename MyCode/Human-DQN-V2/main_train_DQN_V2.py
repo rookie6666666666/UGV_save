@@ -1,0 +1,122 @@
+import gym
+import numpy as np
+import torch
+from matplotlib import pyplot as plt
+from tqdm import tqdm
+from collections import deque
+from dqn_agent import Agent
+from GridWorldGUI_V2 import GridWorldGUI
+from env_35_fixed import GridWorldEnv  # 导入自定义环境类
+import time
+from datetime import datetime
+
+gym.register('GridWorld-v0', entry_point=GridWorldEnv)  # 注册自定义环境
+# Create the environment
+env = gym.make('GridWorld-v0', render_mode=None)
+
+# Initialize the agent
+agent = Agent(state_size=2, action_size=5, seed=0)
+
+# DQN Training Loop
+num_episodes = 2000
+max_timesteps = 30000
+eps_start = 1.0
+eps_end = 0.01
+eps_decay = 0.995
+last_reward = 0
+step = 0
+path = []
+touch_count = 0
+
+reward_history = deque(maxlen=100)  # 定义记录奖励的队列
+best_average_reward = -100  # 初始化最佳平均奖励
+
+# print(datetime.fromtimestamp(time.time()).strftime("%Y-%m-%d %H:%M:%S.%f"))
+env = gym.wrappers.RecordEpisodeStatistics(env, deque_size=num_episodes)
+
+
+def get_human_action(x0, y0, x1, y1):
+    if x1 - x0 == 1 and y0 == y1:
+        return 0
+    elif x1 - x0 == -1 and y0 == y1:
+        return 2
+    elif y1 - y0 == -1 and x0 == x1:
+        return 3
+    elif y1 - y0 == 1 and x0 == x1:
+        return 1
+    elif y1 == y0 and x0 == x1:
+        return 4
+    else:
+        return -1  # 或者返回适合的错误代码或信息
+
+
+for episode in tqdm(range(num_episodes)):
+    state, info = env.reset()
+    eps = max(eps_end, eps_start * eps_decay ** episode)
+    done = False
+    reward_episode = 0
+    step = 0
+    touch_count = 0
+
+    for t in range(max_timesteps):
+        if info["obstacle_touch_count"] - touch_count >= 3:
+            touch_count = info["obstacle_touch_count"]
+            gui = GridWorldGUI(info["grid"])
+            path = gui.path_final
+            for i in range(len(path) - 1):
+                x0 = path[i][0]
+                y0 = path[i][1]
+                x1 = path[i + 1][0]
+                y1 = path[i + 1][1]
+                print(x0, y0, x1, y1)
+                action = get_human_action(x0, y0, x1, y1)
+                next_state, reward, done, _, info = env.step(action)
+                # 人给的动作奖励大点
+                reward = reward + 10
+                agent.step(state, action, reward, next_state, done)
+                state = next_state
+                reward_episode += reward
+
+        action = agent.act(state, eps)
+        next_state, reward, done, _, info = env.step(action)
+        agent.step(state, action, reward, next_state, done)
+        state = next_state
+        reward_episode += reward
+        last_reward = reward
+        step = step + 1
+        # if step % 10 == 0:
+        #     print(step)
+        # print(step)
+
+        if done:
+            break
+
+rolling_length = 50
+fig, axs = plt.subplots(ncols=3, figsize=(12, 5))
+axs[0].set_title("Episode rewards")
+# compute and assign a rolling average of the data to provide a smoother graph
+reward_moving_average = (
+        np.convolve(
+            np.array(env.return_queue).flatten(), np.ones(rolling_length), mode="valid"
+        )
+        / rolling_length
+)
+axs[0].plot(range(len(reward_moving_average)), reward_moving_average)
+axs[1].set_title("Episode lengths")
+length_moving_average = (
+        np.convolve(
+            np.array(env.length_queue).flatten(), np.ones(rolling_length), mode="valid"
+        )
+        / rolling_length
+)
+axs[1].plot(range(len(length_moving_average)), length_moving_average)
+axs[2].set_title("Training Error")
+training_error_moving_average = (
+        np.convolve(np.array(agent.losses), np.ones(rolling_length), mode="valid")
+        / rolling_length
+)
+axs[2].plot(range(len(training_error_moving_average)), training_error_moving_average)
+plt.tight_layout()
+plt.show()
+# Save the trained model
+torch.save(agent.qnetwork_local.state_dict(), 'final_model.pth')
